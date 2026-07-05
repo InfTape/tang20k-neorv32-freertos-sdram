@@ -1,0 +1,12 @@
+/.tools/
+/build/
+/firmware/build/
+/firmware/elf.bin
+/firmware/main.elf
+/firmware/neorv32_exe.bin
+/stage1_loader/build/
+/stage1_loader/stage1.elf
+/stage1_loader/stage1-flat.bin
+/stage1_loader/stage2_payload.bin
+/stage1_loader/stage2_payload.o
+/*.pdf

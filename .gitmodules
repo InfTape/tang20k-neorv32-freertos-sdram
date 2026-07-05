@@ -1,0 +1,6 @@
+[submodule "third_party/neorv32-setups"]
+	path = third_party/neorv32-setups
+	url = https://github.com/stnolting/neorv32-setups.git
+[submodule "third_party/neorv32-freertos"]
+	path = third_party/neorv32-freertos
+	url = https://github.com/stnolting/neorv32-freertos.git
