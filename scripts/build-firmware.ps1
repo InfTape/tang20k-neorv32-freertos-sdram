@@ -1,5 +1,7 @@
 [CmdletBinding()]
-param()
+param(
+    [string]$Application = "blinky.c"
+)
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -10,6 +12,11 @@ $gccBin = Join-Path $root ".tools/xpack-riscv-none-elf-gcc-14.2.0-3/bin"
 $makeBin = Join-Path $root ".tools/xpack-windows-build-tools-4.4.1-3/bin"
 $artifactDirectory = Join-Path $root "build/firmware"
 $applicationBase = [Convert]::ToUInt32("90000000", 16)
+$applicationSource = Join-Path $firmwareProject $Application
+
+if (-not (Test-Path -LiteralPath $applicationSource)) {
+    throw "Application source not found: $applicationSource"
+}
 
 foreach ($required in @(
     (Join-Path $gccBin "riscv-none-elf-gcc.exe"),
@@ -39,7 +46,7 @@ try {
     # between BusyBox rm/mkdir and GCC opening dependency files.
     New-Item -ItemType Directory -Force -Path "build" | Out-Null
 
-    make ./main.elf ./elf.bin
+    make "APPLICATION=$Application" ./main.elf ./elf.bin
     if ($LASTEXITCODE -ne 0) {
         throw "Firmware compile/link failed."
     }

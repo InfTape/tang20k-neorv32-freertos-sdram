@@ -40,13 +40,23 @@ localparam [2:0] BRIDGE_ACCESS_WAIT  = 3'd1;
 localparam [2:0] BRIDGE_REFRESH_WAIT = 3'd2;
 localparam [2:0] BRIDGE_WAIT_DROP    = 3'd3;
 
-// NEORV32's registered-feedback XBUS can deassert STB after the initial
-// request while CYC remains asserted until ACK/ERR. A refresh can occupy the
-// bridge on that initial STB cycle, so use CYC to retain and service the
-// pending transfer when the SDRAM becomes idle again.
-wire request = xbus_cyc_i;
+// A cache refill keeps CYC asserted across the complete cache line while STB
+// pulses once per word. Latch a pulse if refresh/controller initialization
+// prevents immediate service; treating a high CYC as a fresh request would
+// duplicate the previous cache-line word.
+reg        pending_valid;
+reg [31:0] pending_adr;
+reg [31:0] pending_dat;
+reg        pending_we;
+reg [3:0]  pending_sel;
+
+wire request = pending_valid || (xbus_cyc_i && xbus_stb_i);
+wire [31:0] request_adr = pending_valid ? pending_adr : xbus_adr_i;
+wire [31:0] request_dat = pending_valid ? pending_dat : xbus_dat_i;
+wire        request_we  = pending_valid ? pending_we  : xbus_we_i;
+wire [3:0]  request_sel = pending_valid ? pending_sel : xbus_sel_i;
 wire request_in_range =
-    (xbus_adr_i[31:23] == BASE_ADDRESS[31:23]);
+    (request_adr[31:23] == BASE_ADDRESS[31:23]);
 
 reg [2:0] state;
 reg       access_is_read;
@@ -108,6 +118,11 @@ always @(posedge clk) begin
         xbus_err_o      <= 1'b0;
         refresh_counter <= 16'd0;
         refresh_pending <= 1'b0;
+        pending_valid   <= 1'b0;
+        pending_adr     <= 32'd0;
+        pending_dat     <= 32'd0;
+        pending_we      <= 1'b0;
+        pending_sel     <= 4'd0;
     end else begin
         xbus_ack_o    <= 1'b0;
         xbus_err_o    <= 1'b0;
@@ -127,6 +142,13 @@ always @(posedge clk) begin
             BRIDGE_IDLE: begin
                 busy_seen <= 1'b0;
                 if (refresh_pending) begin
+                    if (xbus_cyc_i && xbus_stb_i && !pending_valid) begin
+                        pending_valid <= 1'b1;
+                        pending_adr   <= xbus_adr_i;
+                        pending_dat   <= xbus_dat_i;
+                        pending_we    <= xbus_we_i;
+                        pending_sel   <= xbus_sel_i;
+                    end
                     if (!sdram_busy) begin
                         sdram_refresh   <= 1'b1;
                         refresh_pending <= 1'b0;
@@ -136,19 +158,27 @@ always @(posedge clk) begin
                 end else if (request) begin
                     if (!request_in_range) begin
                         xbus_err_o <= 1'b1;
+                        pending_valid <= 1'b0;
                         state      <= BRIDGE_WAIT_DROP;
                     end else if (!sdram_busy) begin
-                        sdram_addr     <= xbus_adr_i[22:0];
-                        sdram_din      <= xbus_dat_i;
-                        sdram_wmask    <= xbus_sel_i;
-                        access_is_read <= !xbus_we_i;
+                        sdram_addr     <= request_adr[22:0];
+                        sdram_din      <= request_dat;
+                        sdram_wmask    <= request_sel;
+                        access_is_read <= !request_we;
                         busy_seen      <= 1'b0;
-                        if (xbus_we_i) begin
+                        pending_valid  <= 1'b0;
+                        if (request_we) begin
                             sdram_wr <= 1'b1;
                         end else begin
                             sdram_rd <= 1'b1;
                         end
                         state <= BRIDGE_ACCESS_WAIT;
+                    end else if (!pending_valid) begin
+                        pending_valid <= 1'b1;
+                        pending_adr   <= xbus_adr_i;
+                        pending_dat   <= xbus_dat_i;
+                        pending_we    <= xbus_we_i;
+                        pending_sel   <= xbus_sel_i;
                     end
                 end
             end
@@ -170,6 +200,15 @@ always @(posedge clk) begin
             end
 
             BRIDGE_REFRESH_WAIT: begin
+                // The XBUS master is unaware of SDRAM refresh. Preserve a
+                // one-cycle STB that starts while refresh is already active.
+                if (xbus_cyc_i && xbus_stb_i && !pending_valid) begin
+                    pending_valid <= 1'b1;
+                    pending_adr   <= xbus_adr_i;
+                    pending_dat   <= xbus_dat_i;
+                    pending_we    <= xbus_we_i;
+                    pending_sel   <= xbus_sel_i;
+                end
                 if (sdram_busy) begin
                     busy_seen <= 1'b1;
                 end

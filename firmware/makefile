@@ -1,13 +1,14 @@
 # Tang Nano 20K FreeRTOS application.
 #
-# Application code and the RISC-V port stay pinned in the upstream submodule.
-# This project supplies the board-specific FreeRTOS clock configuration.
+# The official kernel and RISC-V port stay pinned in the upstream submodule.
+# Board startup, hooks and application code live in this project.
 
 DEMO_HOME = ../third_party/neorv32-freertos/demo
 FREERTOS_HOME = ../third_party/neorv32-freertos/FreeRTOS-Kernel
 NEORV32_HOME = ../third_party/neorv32-freertos/neorv32
 
-APP_SRC = ./main.c ./blinky.c
+APPLICATION ?= blinky.c
+APP_SRC = ./main.c ./$(APPLICATION)
 APP_INC = -I . -I $(DEMO_HOME)
 ASM_INC = -I . -I $(DEMO_HOME)
 USER_FLAGS =

@@ -23,6 +23,8 @@ $serial = [System.IO.Ports.SerialPort]::new(
 $serial.Handshake = [System.IO.Ports.Handshake]::None
 $serial.ReadTimeout = 200
 $serial.WriteTimeout = 15000
+$runtimeBaud = 115200
+$baudSwitched = $false
 
 function Read-SerialUntil {
     param(
@@ -38,6 +40,14 @@ function Read-SerialUntil {
         if ($chunk) {
             $text += $chunk
             Write-Host -NoNewline $chunk
+            if (
+                (-not $script:baudSwitched) -and
+                ($text -match "\[UART\] SWITCH $runtimeBaud")
+            ) {
+                $serial.BaudRate = $runtimeBaud
+                $script:baudSwitched = $true
+                Write-Host "[HOST] UART switched to $runtimeBaud"
+            }
             if ($text -match $Pattern) {
                 break
             }
@@ -93,6 +103,12 @@ $log = Join-Path $root "build/hardware-test.log"
 if ($transcript -notmatch "NEORV32 running FreeRTOS") {
     throw "FreeRTOS banner was not observed."
 }
+if (-not $baudSwitched) {
+    throw "The application did not switch its runtime UART to 115200 baud."
+}
+if ($transcript -notmatch "\[ICACHE\] 4 blocks x 64 bytes enabled") {
+    throw "The application did not detect the configured instruction cache."
+}
 if ($transcript -match "Incorrect 'configCPU_CLOCK_HZ'") {
     throw "Firmware and hardware clock configurations do not match."
 }
@@ -105,8 +121,20 @@ if ($transcript -notmatch "\[EXEC\] PC=0x90[0-7][0-9a-f]{5} SP=0x90[0-8][0-9a-f]
 if ($transcript -notmatch "\[SDRAM\] PASS: 6291456 bytes") {
     throw "The external 6 MiB SDRAM test buffer did not pass."
 }
+if ($transcript -notmatch "\[HEAP\] after tasks: [1-9][0-9]*/262144 bytes free") {
+    throw "The application did not expose the 256 KiB SDRAM heap."
+}
 if ($transcript -notmatch "\[PI\] throughput:") {
     throw "The Pi benchmark did not complete during the observation window."
+}
+if ($transcript -notmatch "\[MUL\] 500000 multiplies:") {
+    throw "The DSP-backed multiplication benchmark did not complete."
+}
+if ($transcript -notmatch "\[WDT\] available") {
+    throw "The hardware watchdog was not detected."
+}
+if ($transcript -notmatch "\[SDRAM-STRESS\] pass 1") {
+    throw "The background SDRAM stress task did not complete a pass."
 }
 
 Write-Host "`nHardware test passed. Transcript: $log"

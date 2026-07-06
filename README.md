@@ -1,35 +1,75 @@
 # Tang Nano 20K + NEORV32 + FreeRTOS
 
-这个工程在 Tang Nano 20K 上实现 54 MHz NEORV32 RV32IMC，并完成第三阶段启动：
+这个工程在 Tang Nano 20K 上实现 54 MHz NEORV32 RV32IMC，并让完整的
+FreeRTOS V11.1.0+ 从板载 Flash 加载到 8 MiB SDRAM 后运行。
+
+启动链如下：
 
 1. FPGA 从板载 SPI Flash 加载硬件配置。
-2. NEORV32 Boot ROM 从 `0x00400000` 把 Stage1 加载到 16 KiB IMEM。
-3. Stage1 从 `0x00410000` 把 FreeRTOS 镜像复制到 SDRAM `0x90000000`。
-4. 校验通过后，CPU 从 SDRAM 执行 FreeRTOS；代码、数据、heap 和栈都在 SDRAM。
+2. NEORV32 Boot ROM 从 Flash `0x00400000` 把 Stage1 加载到 16 KiB IMEM。
+3. Stage1 检查 Stage2 A/B 槽的 IMG2 头、版本号和 CRC32，优先加载较新版本。
+4. Stage1 以 6.75 MHz 连续 SPI 读取，把镜像搬到 SDRAM `0x90000000`。
+5. 端到端 CRC32 通过后，CPU 从 SDRAM 执行 FreeRTOS；新槽损坏时自动回滚旧槽。
 
-板载 8 MiB SDRAM 映射为 `0x90000000`–`0x907fffff`。当前划分：
+## 内存与 Flash
+
+板载 8 MiB SDRAM 映射为 `0x90000000`–`0x907fffff`：
 
 | 地址范围 | 用途 |
 | --- | --- |
-| `0x90000000`–`0x900fffff` | FreeRTOS 代码/只读数据 |
-| `0x90100000`–`0x901fffff` | `.data`、`.bss`、heap、栈 |
-| `0x90200000`–`0x907fffff` | 6 MiB 测试缓存/大数组 |
+| `0x90000000`–`0x900fffff` | FreeRTOS 代码和只读数据 |
+| `0x90100000`–`0x901fffff` | `.data`、`.bss`、heap、任务栈 |
+| `0x90200000`–`0x907effff` | 应用大数组/测试缓存 |
+| `0x907f0000`–`0x907fffff` | 64 KiB 后台 SDRAM scrub 区 |
 
-硬件还保留 16 KiB IMEM 和 8 KiB DMEM，供 Boot ROM、Stage1 和 UART 恢复使用。
+FreeRTOS `heap_4` 的 256 KiB arena 位于第二个 SDRAM MiB。16 KiB IMEM 和
+8 KiB DMEM 保留给 Boot ROM、Stage1 与 UART 恢复，不再限制应用大小。
 
-## 配置
+板载 8 MiB SPI Flash 的分区：
+
+| Flash 地址范围 | 用途 |
+| --- | --- |
+| `0x000000`–`0x0fffff` | FPGA 配置保留区 |
+| `0x100000`–`0x3fffff` | 预留 |
+| `0x400000`–`0x40ffff` | Stage1 |
+| `0x410000`–`0x50ffff` | Stage2 A，最大 1 MiB |
+| `0x510000`–`0x60ffff` | Stage2 B，最大 1 MiB |
+| `0x610000`–`0x7fffff` | 未来 littlefs，约 1.94 MiB |
+
+## 当前硬件配置
 
 - NEORV32 `rv32imc_zicsr_zifencei`，54 MHz
-- FPGA 内部 rPLL：27 MHz 输入，54 MHz 系统时钟，864 MHz VCO
-- FreeRTOS V11.1.0+
-- CLINT/MTIME、GPTMR、UART0、GPIO、SPI、XBUS
-- UART0：19200 baud，8N1
-- LED1：FreeRTOS 队列每 5000 ms 触发一次翻转
-- GPTMR：每 4 秒输出一次 `GPTMR IRQ Tick`
+- 27 MHz → 54 MHz Gowin rPLL，864 MHz VCO
+- 256 B I-cache（4 块 × 64 B）
+- M 扩展快速乘法，综合为 2 个 DSP
+- 16 深度 UART RX/TX FIFO、8 深度 SPI FIFO
+- CLINT/MTIME、GPTMR、GPIO、SPI、XBUS、硬件 WDT
+- Boot ROM/Stage1 恢复串口 19200 baud；应用自动切换到 115200 baud
+- LED1 由 FreeRTOS 队列每 5000 ms 翻转一次
 
-## 构建
+SDRAM 控制器会保留已激活的行，顺序访问命中时省去重复的
+precharge/activate；刷新期间到达的一拍 XBUS 请求由 bridge 锁存，cache line
+refill 不会丢请求。
 
-在 PowerShell 中执行：
+## 应用解耦
+
+`firmware/main.c` 只负责板级初始化、FreeRTOS hooks、UART、WDT 和异常处理。
+应用文件只需实现：
+
+```c
+void application_start(void);
+```
+
+默认应用是 `firmware/blinky.c`。切换 MNIST 或 W5500 应用时无需改平台入口：
+
+```powershell
+.\scripts\build-stage3.ps1 -Application mnist.c
+```
+
+指定的源文件放在 `firmware` 目录；`firmware/makefile` 的 `APPLICATION` 变量也可
+直接覆盖。
+
+## 构建与安装
 
 ```powershell
 .\scripts\bootstrap-tools.ps1
@@ -40,90 +80,98 @@
 主要输出：
 
 - `build/stage3/stage1-loader.bin`：Flash → SDRAM 加载器
-- `build/stage3/stage1-installer.bin`：包含 Stage2 的一次性安装器
-- `build/stage3/freertos-sdram.bin`：链接到 `0x90000000` 的 FreeRTOS 镜像
+- `build/stage3/stage1-installer.bin`：UART 流式 A/B 安装器
+- `build/stage3/freertos-sdram.bin`：IMG2 FreeRTOS 镜像
 - `build/fpga/tang20k-neorv32/impl/pnr/tang-nano-20k.fs`：FPGA 位流
 
-## 仅在 SRAM 中测试
-
-这不会改写持久配置：
+仅在 SRAM 中测试，不改持久 FPGA 配置：
 
 ```powershell
 .\scripts\program-sram.ps1
 .\scripts\upload-and-test.ps1 `
   -Port COM8 `
-  -Firmware .\build\stage3\stage1-loader.bin `
-  -ObservationSeconds 20
+  -Firmware .\build\stage3\stage1-loader.bin
 ```
 
-## 安装第三阶段到 Flash
-
-这些命令会改写板载 Flash：
+写入板载 Flash：
 
 ```powershell
-# FPGA 配置写入 Flash 0x000000
 .\scripts\program-fpga-flash.ps1 -ConfirmPersistentWrite
-
-# Stage2 FreeRTOS 写入 Flash 0x00410000
-.\scripts\program-sram.ps1
-.\scripts\upload-and-test.ps1 `
-  -Port COM8 `
-  -Firmware .\build\stage3\stage1-installer.bin `
-  -ObservationSeconds 20
-
-# Stage1 写入 Flash 0x00400000
+.\scripts\install-stage2.ps1 -Port COM8 -ConfirmPersistentWrite
 .\scripts\install-stage1.ps1 -Port COM8 -ConfirmPersistentWrite
-
-# 不经 UART 上传，重新从 Flash 启动并验证
 .\scripts\test-persistent-boot.ps1 -Port COM8
 ```
 
-只改 FreeRTOS 时，重新运行 Stage2 installer 即可；只改 Stage1 时，重新运行
-`install-stage1.ps1`；硬件 RTL 变化后才需要重写 FPGA 配置。
+Stage2 installer 总是覆盖无效或版本较旧的槽。它先校验 36 字节 IMG2 头，再按
+页流式写正文；正文 CRC32 通过后才最后提交带版本号和自身 CRC32 的头部，因此
+传输中断不会产生可启动的半成品。
 
-## 实板结果
+## 可靠性测试
 
-2026-07-05 的持久冷启动测试：
+```powershell
+# 故意改坏最新槽正文，确认 CRC32 失败后自动启动旧槽。
+# 测试后应再正常安装两次，使 A/B 都恢复为有效版本。
+.\scripts\install-stage2.ps1 `
+  -Port COM8 `
+  -TestRollback `
+  -ConfirmPersistentWrite
 
-```text
-Loading from SPI flash @0x00400000... OK
-[STAGE1] Copying 12088 bytes to 0x90000000
-[STAGE1] SDRAM image verified; jumping to 0x90000000
-<<< NEORV32 running FreeRTOS V11.1.0+ >>>
-[SDRAM] PASS: 6291456 bytes, 4422 ms, 2778 KiB/s aggregate
-[EXEC] PC=0x900005f2 SP=0x901fffc0 (SDRAM)
-[PI] time: 1675 ms
-[PI] throughput: 597000 iterations/s
-GPTMR IRQ Tick
+# 当前运行中的应用必须处于 115200 baud。
+# 命令停止喂狗，验证 15 秒超时、硬件复位和 reset cause=2。
+.\scripts\test-watchdog.ps1 -Port COM8
+
+# 从持久 Flash 冷启动，执行 6 MiB全量测试和至少 40 轮后台 scrub。
+.\scripts\test-sdram-stress.ps1 -Port COM8
 ```
 
-`PC` 和 `SP` 同时位于 `0x90xxxxxx`，证明代码和任务栈都在 SDRAM。完整串口记录位于
-`build/persistent-boot-test.log`。
+2026-07-05 已在实板完成一次真实 A/B 故障注入：A v3 正文被改坏，Stage1 检出
+CRC32 不一致后自动加载 B v2；之后 A/B 均已恢复，当前持久槽为 A v7、B v6。
+同日 WDT 超时复位与 60 秒/40 轮 SDRAM 压力测试均通过。
 
-## SDRAM bridge
+## 实板性能
 
-SDRAM 控制器支持 32 位读写、4 路字节使能、自动预充电和周期刷新：
+持久冷启动的关键输出：
 
-- `hardware/sdram/neorv32_xbus_sdram_bridge.v`
-- `hardware/sdram/tang20k_sdram.v`
+```text
+[STAGE1] Headers: A=valid(v7) B=valid(v6)
+[STAGE1] Flash-to-SDRAM: 76 ms, 171 KiB/s
+[ICACHE] 4 blocks x 64 bytes enabled
+[WDT] available, previous reset cause=0, timeout=15 s
+<<< NEORV32 running FreeRTOS V11.1.0+ >>>
+[SDRAM] PASS: 6291456 bytes, 2883 ms, 4262 KiB/s aggregate
+[EXEC] PC=0x9000085a SP=0x901fffc0 (SDRAM)
+[HEAP] after tasks: 258752/262144 bytes free
+[PI] cycles: 60327010
+[PI] time: 1117 ms
+[PI] throughput: 895000 iterations/s
+[MUL] 500000 multiplies: 5526871 cycles, 11 cycles/multiply
+[SDRAM-STRESS] pass 40, 64 KiB verified
+```
 
-bridge 会在刷新占用 SDRAM 时保留 NEORV32 XBUS 的 pending cycle，并在刷新结束后
-完成原请求；同时按 `STB` 边沿处理连续取指，避免随机 load/store timeout。
+与原来的单字、每次自动关闭行控制器相比，6 MiB 读写聚合带宽从 2779 提升到
+4262 KiB/s，约提高 53%。I-cache 把 π 测试从 90,488,607 周期降到约
+60,327,010 周期，基本消除了 SDRAM 无缓存取指造成的 50.6% 回退。
 
-## 时钟、时序和资源
+完整记录位于：
+
+- `build/persistent-boot-test.log`
+- `build/watchdog-test.log`
+- `build/stage2-flash-install.log`
+
+## 时序和资源
 
 最终 Gowin PnR 结果：
 
 - 目标时钟：54.000 MHz
-- 实际 Fmax：68.827 MHz
-- 最差 setup 裕量：3.989 ns
-- 最差 hold 裕量：0.325 ns
+- 实际 Fmax：71.027 MHz
 - setup/hold 违例：0/0
-- Logic：3981 / 20736（20%）
+- Logic：5615 / 20736（28%）
+- Register：4326 / 15915（28%）
 - BSRAM：16 / 46（35%）
+- DSP：2 / 24（9%）
 - rPLL：1 / 2（50%）
 
-圆周率测试的说明和历史对比见 [`BENCHMARK.md`](BENCHMARK.md)。
+圆周率测试的历史对比见 [`BENCHMARK.md`](BENCHMARK.md)。
 
 ## 版本与依据
 

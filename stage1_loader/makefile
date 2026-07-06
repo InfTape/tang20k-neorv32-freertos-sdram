@@ -20,8 +20,7 @@ USER_FLAGS += -Wl,--defsym,__neorv32_ram_base=0x80000000
 
 INSTALLER ?= 0
 ifeq ($(INSTALLER),1)
-USER_FLAGS += -DEMBED_STAGE2
-APP_OBJ += ./stage2_payload.o
+USER_FLAGS += -DUART_INSTALLER
 endif
 
 include $(NEORV32_HOME)/sw/common/common.mk

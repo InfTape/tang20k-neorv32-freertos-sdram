@@ -1,5 +1,6 @@
 /.tools/
 /build/
+/experiments/
 /firmware/build/
 /firmware/elf.bin
 /firmware/main.elf

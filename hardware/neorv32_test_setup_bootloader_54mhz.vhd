@@ -134,6 +134,7 @@ begin
     RISCV_ISA_C      => true,
     RISCV_ISA_M      => true,
     RISCV_ISA_Zicntr => true,
+    CPU_FAST_MUL_EN  => true,
     -- Internal memories
     -- Keep IMEM as a bootloader recovery/upload target. The stage-3
     -- application image itself is linked to and executes from SDRAM.
@@ -141,12 +142,22 @@ begin
     IMEM_SIZE         => IMEM_SIZE,
     DMEM_EN           => true,
     DMEM_SIZE         => DMEM_SIZE,
+    -- Cache SDRAM instruction fetches. Burst refill stays disabled because
+    -- the simple SDRAM bridge currently accepts one XBUS beat at a time.
+    ICACHE_EN          => true,
+    ICACHE_NUM_BLOCKS  => 4,
+    CACHE_BLOCK_SIZE   => 64,
+    CACHE_BURSTS_EN    => false,
     -- Processor peripherals
     IO_GPIO_NUM       => 6,
     IO_CLINT_EN       => true,
     IO_GPTMR_NUM      => 1,
     IO_UART0_EN       => true,
+    IO_UART0_RX_FIFO  => 16,
+    IO_UART0_TX_FIFO  => 16,
     IO_SPI_EN         => true,
+    IO_SPI_FIFO       => 8,
+    IO_WDT_EN         => true,
     XBUS_EN           => true,
     XBUS_TIMEOUT      => 32768
   )

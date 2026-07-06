@@ -11,6 +11,10 @@
 #define configCPU_CLOCK_HZ (54000000)
 
 #undef configTOTAL_HEAP_SIZE
-#define configTOTAL_HEAP_SIZE ((size_t)(5120))
+/*
+ * heap_4 stores this arena in .bss. The stage-3 linker places .bss in the
+ * second SDRAM MiB, so a useful RTOS heap no longer consumes scarce DMEM.
+ */
+#define configTOTAL_HEAP_SIZE ((size_t)(256 * 1024))
 
 #endif

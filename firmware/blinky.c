@@ -10,15 +10,34 @@
 #define QUEUE_LENGTH                1
 #define PI_ITERATIONS                1000000UL
 #define PI_SCALE                     100000000UL
+#define MUL_ITERATIONS               250000UL
 #define SDRAM_EXEC_BASE_ADDRESS      0x90000000UL
 #define SDRAM_END_ADDRESS            0x90800000UL
 #define SDRAM_TEST_BASE_ADDRESS      0x90200000UL
 #define SDRAM_BASE_ADDRESS           SDRAM_TEST_BASE_ADDRESS
 #define SDRAM_SIZE_BYTES             (6UL * 1024UL * 1024UL)
 #define SDRAM_WORD_COUNT             (SDRAM_SIZE_BYTES / sizeof(uint32_t))
+#define SDRAM_STRESS_BASE_ADDRESS    0x907F0000UL
+#define SDRAM_STRESS_SIZE_BYTES      (64UL * 1024UL)
+#define SDRAM_STRESS_WORD_COUNT \
+    (SDRAM_STRESS_SIZE_BYTES / sizeof(uint32_t))
+#define SDRAM_STRESS_TASK_PRIORITY   (tskIDLE_PRIORITY + 1)
+#define SDRAM_STRESS_PERIOD          pdMS_TO_TICKS(1000)
+#define CONTROL_TASK_PRIORITY        (tskIDLE_PRIORITY + 1)
 
 static QueueHandle_t queue;
 static volatile uint32_t pi_result_sink;
+static volatile uint32_t multiply_result_sink;
+
+static void report_heap(const char *phase) {
+    neorv32_uart_printf(
+        NEORV32_UART0,
+        "[HEAP] %s: %u/%u bytes free\n",
+        phase,
+        (uint32_t)xPortGetFreeHeapSize(),
+        (uint32_t)configTOTAL_HEAP_SIZE
+    );
+}
 
 static void verify_sdram_execution(void) {
     uint32_t pc;
@@ -135,6 +154,28 @@ static void print_fraction_6(uint32_t fraction) {
     }
 }
 
+static void multiply_benchmark(void) {
+    uint32_t value = 0x12345678UL;
+    uint32_t accumulator = 0;
+    uint32_t start_cycles = neorv32_cpu_csr_read(CSR_CYCLE);
+
+    for (uint32_t i = 1; i <= MUL_ITERATIONS; i++) {
+        value = (value * 1664525UL) + 1013904223UL;
+        accumulator += value * i;
+    }
+    multiply_result_sink = accumulator ^ value;
+
+    uint32_t elapsed_cycles =
+        neorv32_cpu_csr_read(CSR_CYCLE) - start_cycles;
+    neorv32_uart_printf(
+        NEORV32_UART0,
+        "[MUL] %u multiplies: %u cycles, %u cycles/multiply\n\n",
+        (uint32_t)(MUL_ITERATIONS * 2U),
+        elapsed_cycles,
+        elapsed_cycles / (MUL_ITERATIONS * 2U)
+    );
+}
+
 static void queue_send_task(void *parameters) {
     TickType_t next_wake_time = xTaskGetTickCount();
     const unsigned long value = 100UL;
@@ -208,10 +249,75 @@ static void pi_benchmark_task(void *parameters) {
         iterations_per_second
     );
 
+    multiply_benchmark();
     vTaskDelete(NULL);
 }
 
-void blinky(void) {
+static void sdram_stress_task(void *parameters) {
+    volatile uint32_t * const words =
+        (volatile uint32_t *)SDRAM_STRESS_BASE_ADDRESS;
+    uint32_t pass = 0;
+
+    (void)parameters;
+
+    for (;;) {
+        uint32_t errors = 0;
+        uint32_t salt = 0x6D2B79F5UL * (pass + 1U);
+
+        for (uint32_t i = 0; i < SDRAM_STRESS_WORD_COUNT; i++) {
+            words[i] = sdram_pattern(i) ^ salt;
+        }
+        __asm__ volatile ("fence" ::: "memory");
+
+        for (uint32_t i = 0; i < SDRAM_STRESS_WORD_COUNT; i++) {
+            uint32_t expected = sdram_pattern(i) ^ salt;
+            if (words[i] != expected) {
+                errors++;
+                if (errors == 1U) {
+                    neorv32_uart_printf(
+                        NEORV32_UART0,
+                        "[SDRAM-STRESS] mismatch pass %u @ 0x%x\n",
+                        pass + 1U,
+                        (uint32_t)&words[i]
+                    );
+                }
+            }
+        }
+
+        configASSERT(errors == 0U);
+        pass++;
+        if ((pass == 1U) || ((pass % 10U) == 0U)) {
+            neorv32_uart_printf(
+                NEORV32_UART0,
+                "[SDRAM-STRESS] pass %u, 64 KiB verified\n",
+                pass
+            );
+        }
+        vTaskDelay(SDRAM_STRESS_PERIOD);
+    }
+}
+
+static void platform_control_task(void *parameters) {
+    extern void platform_watchdog_stop_feeding(void);
+
+    (void)parameters;
+
+    for (;;) {
+        if (neorv32_uart0_char_received()) {
+            char command = neorv32_uart0_getc();
+            if ((command == 'W') || (command == 'w')) {
+                neorv32_uart0_puts(
+                    "[WDT-TEST] feeding stopped; timeout reset expected\n"
+                );
+                platform_watchdog_stop_feeding();
+                vTaskDelete(NULL);
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
+void application_start(void) {
     sdram_test();
     verify_sdram_execution();
 
@@ -248,7 +354,28 @@ void blinky(void) {
             NULL
         ) == pdPASS
     );
+    configASSERT(
+        xTaskCreate(
+            sdram_stress_task,
+            "SDRAM",
+            configMINIMAL_STACK_SIZE,
+            NULL,
+            SDRAM_STRESS_TASK_PRIORITY,
+            NULL
+        ) == pdPASS
+    );
+    configASSERT(
+        xTaskCreate(
+            platform_control_task,
+            "Control",
+            configMINIMAL_STACK_SIZE,
+            NULL,
+            CONTROL_TASK_PRIORITY,
+            NULL
+        ) == pdPASS
+    );
 
+    report_heap("after tasks");
     vTaskStartScheduler();
     configASSERT(0);
 }
